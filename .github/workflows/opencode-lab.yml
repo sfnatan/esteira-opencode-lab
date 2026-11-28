@@ -1,0 +1,57 @@
+name: OpenCode - synchronization queue evaluation
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: opencode-lab
+  cancel-in-progress: false
+jobs:
+  evaluation:
+    if: github.repository == 'sfnatan/esteira-opencode-lab' && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'lab/segundo-ensaio'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install fixed CLI
+        run: |
+          npm install --global @opencode/cli@2.4.2
+          opencode --version
+      - name: Independent baseline
+        run: |
+          if node --test tests/queue.test.mjs; then
+            echo 'Expected an intentionally failing baseline.'; exit 1
+          fi
+      - name: Run free model only
+        shell: bash
+        run: |
+          set -euo pipefail
+          LAB=$(mktemp -d)
+          HOME_LAB=$(mktemp -d)
+          mkdir -p "$LAB/src" "$LAB/tests"
+          cp src/queue.mjs "$LAB/src/"
+          cp tests/queue.test.mjs "$LAB/tests/"
+          cp opencode.json "$LAB/"
+          cd "$LAB"
+          git init -q
+          git add .
+          git -c user.name=Lab -c user.email=lab@example.invalid commit -qm baseline
+          MODEL=opencode/deepseek-v4.1-flash-free
+          echo "MODEL=$MODEL"
+          env -i HOME="$HOME_LAB" PATH="$PATH" CI=true TERM=dumb timeout 240s opencode run --standalone --model "$MODEL" "Implement the synthetic in-memory SyncQueue contract in src/queue.mjs only. Read tests first. IDs nonempty strings, payload strings, lease duration and max attempts positive safe integers, now nonnegative safe integer. FIFO claims with unique tokens per lease across IDs, expiration at deadline, stale tokens cannot mutate state, idempotent enqueue across all states, conflicting replay rejected, retry at tail, expired attempts count toward limit, terminal dead after budget. snapshot returns independent records. Run node --test tests/queue.test.mjs. Do not change tests, dependencies or configuration, or access other services. Report changes briefly."
+          git diff -- src/queue.mjs
+          test -n "$(git diff -- src/queue.mjs)"
+          cmp "$GITHUB_WORKSPACE/tests/queue.test.mjs" tests/queue.test.mjs
+          cmp "$GITHUB_WORKSPACE/opencode.json" opencode.json
+          test "$(git diff --name-only)" = src/queue.mjs
+          test -z "$(git ls-files --others --exclude-standard)"
+          cd "$GITHUB_WORKSPACE"
+          cp "$LAB/src/queue.mjs" src/queue.mjs
+          node --test tests/queue.test.mjs
+          echo 'LAB_TESTS_PASSED'
+          echo 'Synthetic synchronization queue passed independent tests. No write token or paid model configured.' >> "$GITHUB_STEP_SUMMARY"
