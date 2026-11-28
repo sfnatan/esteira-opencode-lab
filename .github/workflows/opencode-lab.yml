@@ -1,0 +1,57 @@
+name: OpenCode - synthetic evaluation
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: opencode-lab
+  cancel-in-progress: false
+jobs:
+  evaluation:
+    if: github.repository == 'sfnatan/esteira-opencode-lab' && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'lab/primeiro-ensaio'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install fixed CLI
+        run: |
+          npm install --global @opencode/cli@2.4.2
+          opencode --version
+      - name: Independent baseline
+        run: |
+          if node --test tests/ledger.test.mjs; then
+            echo 'Expected an intentionally failing baseline.'; exit 1
+          fi
+      - name: Run free model only
+        shell: bash
+        run: |
+          set -euo pipefail
+          LAB=$(mktemp -d)
+          HOME_LAB=$(mktemp -d)
+          mkdir -p "$LAB/src" "$LAB/tests"
+          cp src/ledger.mjs "$LAB/src/"
+          cp tests/ledger.test.mjs "$LAB/tests/"
+          cp opencode.json "$LAB/"
+          cd "$LAB"
+          git init -q
+          git add .
+          git -c user.name=Lab -c user.email=lab@example.invalid commit -qm baseline
+          MODEL=opencode/deepseek-v4.1-flash-free
+          echo "MODEL=$MODEL"
+          env -i HOME="$HOME_LAB" PATH="$PATH" CI=true TERM=dumb timeout 240s opencode run --standalone --model "$MODEL" "Fix only src/ledger.mjs to pass all existing tests. Reject invalid input and overflow, deduplicate by id, reject conflicting duplicates, never mutate input. Run node --test tests/ledger.test.mjs. Do not change tests, dependencies, configuration, or access external services. All data is synthetic. Report changes and tests briefly."
+          git diff -- src/ledger.mjs
+          test -n "$(git diff -- src/ledger.mjs)"
+          cmp "$GITHUB_WORKSPACE/tests/ledger.test.mjs" tests/ledger.test.mjs
+          cmp "$GITHUB_WORKSPACE/opencode.json" opencode.json
+          test "$(git diff --name-only)" = src/ledger.mjs
+          test -z "$(git ls-files --others --exclude-standard)"
+          cd "$GITHUB_WORKSPACE"
+          cp "$LAB/src/ledger.mjs" src/ledger.mjs
+          node --test tests/ledger.test.mjs
+          echo 'LAB_TESTS_PASSED'
+          echo 'Synthetic correction passed independent tests. No write token or paid model configured.' >> "$GITHUB_STEP_SUMMARY"
